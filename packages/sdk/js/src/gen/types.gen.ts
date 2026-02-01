@@ -943,6 +943,10 @@ export type KeybindsConfig = {
    */
   input_submit?: string
   /**
+   * Enhance current prompt
+   */
+  prompt_enhance?: string
+  /**
    * Insert newline in input
    */
   input_newline?: string

@@ -58,6 +58,7 @@ import { createOpencodeClient, type Message, type Part } from "@opencode-ai/sdk/
 import { Binary } from "@opencode-ai/util/binary"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
+import { enhancePrompt } from "@opencode-ai/util/prompt-enhance"
 
 const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 const ACCEPTED_FILE_TYPES = [...ACCEPTED_IMAGE_TYPES, "application/pdf"]
@@ -231,6 +232,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const imageAttachments = createMemo(
     () => prompt.current().filter((part) => part.type === "image") as ImageAttachmentPart[],
   )
+  const errorMessage = (err: unknown) => {
+    if (err && typeof err === "object" && "data" in err) {
+      const data = (err as { data?: { message?: string } }).data
+      if (data?.message) return data.message
+    }
+    if (err instanceof Error) return err.message
+    return language.t("common.requestFailed")
+  }
 
   const [store, setStore] = createStore<{
     popover: "at" | "slash" | null
@@ -240,6 +249,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     dragging: boolean
     mode: "normal" | "shell"
     applyingHistory: boolean
+    enhancing: boolean
   }>({
     popover: null,
     historyIndex: -1,
@@ -248,6 +258,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     dragging: false,
     mode: "normal",
     applyingHistory: false,
+    enhancing: false,
   })
 
   const MAX_HISTORY = 100
@@ -498,6 +509,62 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     },
     onSelect: handleAtSelect,
   })
+
+  const promptText = createMemo(() =>
+    prompt
+      .current()
+      .filter((part) => part.type === "text")
+      .map((part) => part.content)
+      .join(""),
+  )
+
+  command.register(() => [
+    {
+      id: "prompt.enhance",
+      title: language.t("prompt.action.enhance"),
+      category: "Prompt",
+      keybind: "mod+shift+e",
+      slash: "enhance",
+      disabled: !promptText().trim() || store.enhancing,
+      onSelect: () => {
+        const text = promptText()
+        if (!text.trim()) return
+
+        const currentModel = local.model.current()
+        if (!currentModel) {
+          showToast({
+            title: language.t("prompt.toast.modelRequired.title"),
+            description: language.t("prompt.toast.modelRequired.description"),
+          })
+          return
+        }
+
+        setStore("enhancing", true)
+        void enhancePrompt(
+          text,
+          { providerID: currentModel.provider.id, modelID: currentModel.id },
+          sdk.client,
+        )
+          .then((enhanced) => {
+            const next = enhanced.trim() ? enhanced : text
+            prompt.set([{ type: "text", content: next, start: 0, end: next.length }], next.length)
+            requestAnimationFrame(() => {
+              editorRef.focus()
+              setCursorPosition(editorRef, next.length)
+            })
+          })
+          .catch((err) => {
+            showToast({
+              title: language.t("prompt.toast.enhanceFailed.title"),
+              description: errorMessage(err),
+            })
+          })
+          .finally(() => {
+            setStore("enhancing", false)
+          })
+      },
+    },
+  ])
 
   const slashCommands = createMemo<SlashCommand[]>(() => {
     const builtin = command.options
@@ -1145,15 +1212,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       return
     }
 
-    const errorMessage = (err: unknown) => {
-      if (err && typeof err === "object" && "data" in err) {
-        const data = (err as { data?: { message?: string } }).data
-        if (data?.message) return data.message
-      }
-      if (err instanceof Error) return err.message
-      return language.t("common.requestFailed")
-    }
-
     addToHistory(currentPrompt, mode)
     setStore("historyIndex", -1)
     setStore("savedPrompt", null)
@@ -1728,6 +1786,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           [props.class ?? ""]: !!props.class,
         }}
       >
+        <Show when={store.enhancing}>
+          <div class="absolute inset-0 z-20 flex items-center justify-center bg-surface-raised-stronger-non-alpha/90">
+            <div class="flex items-center gap-2 text-text-weak">
+              <Icon name="models" class="size-5 animate-pulse" />
+              <span class="text-14-regular">{language.t("prompt.enhancing")}</span>
+            </div>
+          </div>
+        </Show>
         <Show when={store.dragging}>
           <div class="absolute inset-0 z-10 flex items-center justify-center bg-surface-raised-stronger-non-alpha/90 pointer-events-none">
             <div class="flex flex-col items-center gap-2 text-text-weak">
