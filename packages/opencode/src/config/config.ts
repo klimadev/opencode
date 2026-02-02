@@ -742,6 +742,7 @@ export namespace Config {
       input_clear: z.string().optional().default("ctrl+c").describe("Clear input field"),
       input_paste: z.string().optional().default("ctrl+v").describe("Paste from clipboard"),
       input_submit: z.string().optional().default("return").describe("Submit input"),
+      input_enhance: z.string().optional().default("none").describe("Enhance current prompt"),
       input_newline: z
         .string()
         .optional()

@@ -1006,6 +1006,23 @@ export default function Page() {
           },
         ]
       : []),
+    // STRATEGY 3: Redundancy - Register prompt enhance command at session level too
+    // This ensures the command appears even if PromptInput registration fails
+    {
+      id: "prompt.enhance.session",
+      title: "Enhance prompt",
+      description: "Improve the current prompt using AI",
+      category: "Prompt",
+      keybind: "mod+shift+e",
+      disabled: !inputRef || !local.model.current(),
+      onSelect: () => {
+        console.log("[Session] Enhance prompt command triggered - delegating to PromptInput")
+        // The actual implementation is in PromptInput component
+        // This command just ensures visibility in the palette
+        // The keybind and onSelect will be handled by the PromptInput registration
+        command.trigger("prompt.enhance", "palette")
+      },
+    },
   ])
 
   const handleKeyDown = (event: KeyboardEvent) => {

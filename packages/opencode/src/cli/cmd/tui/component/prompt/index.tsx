@@ -32,6 +32,8 @@ import { useToast } from "../../ui/toast"
 import { useKV } from "../../context/kv"
 import { useTextareaKeybindings } from "../textarea-keybindings"
 import { DialogSkill } from "../dialog-skill"
+import { enhancePrompt } from "./enhance"
+export { enhancePrompt }
 
 export type PromptProps = {
   sessionID?: string
@@ -123,6 +125,7 @@ export function Prompt(props: PromptProps) {
     extmarkToPartIndex: Map<number, number>
     interrupt: number
     placeholder: number
+    enhancing: boolean
   }>({
     placeholder: Math.floor(Math.random() * PLACEHOLDERS.length),
     prompt: {
@@ -132,6 +135,7 @@ export function Prompt(props: PromptProps) {
     mode: "normal",
     extmarkToPartIndex: new Map(),
     interrupt: 0,
+    enhancing: false,
   })
 
   // Initialize agent/model/variant from last user message when session changes
@@ -458,6 +462,36 @@ export function Prompt(props: PromptProps) {
   }
 
   command.register(() => [
+    {
+      title: "Enhance prompt",
+      value: "prompt.enhance",
+      category: "Prompt",
+      keybind: "input_enhance",
+      enabled: !!store.prompt.input,
+      onSelect: async (dialog) => {
+        if (!store.prompt.input) return
+        const selectedModel = local.model.current()
+        if (!selectedModel) {
+          promptModelWarning()
+          return
+        }
+        try {
+          setStore("enhancing", true)
+          const enhanced = await enhancePrompt(store.prompt.input, selectedModel, sdk.client)
+          input.setText(enhanced)
+          setStore("prompt", { input: enhanced, parts: [] })
+          input.gotoBufferEnd()
+        } catch (error) {
+          toast.show({
+            variant: "error",
+            message: `Enhance failed: ${error instanceof Error ? error.message : "Unknown error"}`,
+          })
+        } finally {
+          setStore("enhancing", false)
+        }
+        dialog.clear()
+      },
+    },
     {
       title: "Stash prompt",
       value: "prompt.stash",
@@ -810,7 +844,7 @@ export function Prompt(props: PromptProps) {
               }}
               keyBindings={textareaKeybindings()}
               onKeyDown={async (e) => {
-                if (props.disabled) {
+                if (props.disabled || store.enhancing) {
                   e.preventDefault()
                   return
                 }
@@ -1021,7 +1055,12 @@ export function Prompt(props: PromptProps) {
           />
         </box>
         <box flexDirection="row" justifyContent="space-between">
-          <Show when={status().type !== "idle"} fallback={<text />}>
+          <Show when={store.enhancing}>
+            <box flexDirection="row" gap={1} marginLeft={1}>
+              <text fg={theme.warning}>⚡ Enhancing prompt...</text>
+            </box>
+          </Show>
+          <Show when={status().type !== "idle" && !store.enhancing} fallback={<text />}>
             <box
               flexDirection="row"
               gap={1}

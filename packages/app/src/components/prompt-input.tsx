@@ -45,7 +45,7 @@ import { ImagePreview } from "@opencode-ai/ui/image-preview"
 import { ModelSelectorPopover } from "@/components/dialog-select-model"
 import { DialogSelectModelUnpaid } from "@/components/dialog-select-model-unpaid"
 import { useProviders } from "@/hooks/use-providers"
-import { useCommand } from "@/context/command"
+import { useCommand, type CommandOption } from "@/context/command"
 import { Persist, persisted } from "@/utils/persist"
 import { Identifier } from "@/utils/id"
 import { Worktree as WorktreeState } from "@/utils/worktree"
@@ -58,6 +58,43 @@ import { createOpencodeClient, type Message, type Part } from "@opencode-ai/sdk/
 import { Binary } from "@opencode-ai/util/binary"
 import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
+import type { OpencodeClient } from "@opencode-ai/sdk/v2/client"
+import type { Model } from "@opencode-ai/sdk/v2"
+
+async function enhancePrompt(
+  originalPrompt: string,
+  model: { modelID: string; providerID: string },
+  client: OpencodeClient,
+): Promise<string> {
+  const tempSessionID = `enhance-${Date.now()}`
+  const result = await client.session.prompt({
+    sessionID: tempSessionID,
+    model,
+    agent: "default",
+    parts: [
+      {
+        id: "enhance-instruction",
+        type: "text",
+        text: `You are a prompt enhancement assistant. Your task is to improve the user's prompt to make it more effective, clear, and specific. Provide only the enhanced prompt without any explanations, prefixes, or additional commentary.\n\nOriginal prompt: ${originalPrompt}\n\nEnhanced prompt:`,
+      },
+    ],
+  })
+
+  if (result.error) {
+    const errorMessage =
+      typeof result.error === "object" && result.error && "message" in result.error
+        ? String((result.error as { message: string }).message)
+        : "Unknown error"
+    throw new Error(errorMessage)
+  }
+  if (!result.data) throw new Error("No response from model")
+
+  return result.data.parts
+    .filter((p) => p.type === "text")
+    .map((p) => (p as { text: string }).text)
+    .join("\n")
+    .trim()
+}
 
 const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 const ACCEPTED_FILE_TYPES = [...ACCEPTED_IMAGE_TYPES, "application/pdf"]
@@ -240,6 +277,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     dragging: boolean
     mode: "normal" | "shell"
     applyingHistory: boolean
+    enhancing: boolean
   }>({
     popover: null,
     historyIndex: -1,
@@ -248,6 +286,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     dragging: false,
     mode: "normal",
     applyingHistory: false,
+    enhancing: false,
   })
 
   const MAX_HISTORY = 100
@@ -1616,6 +1655,154 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
   }
 
+  // STRATEGY 1: Register command with extensive error handling and logging
+  try {
+    const logToFile = (message: string, data?: unknown) => {
+      const timestamp = new Date().toISOString()
+      const logEntry = `[${timestamp}] ${message}${data ? ` ${JSON.stringify(data)}` : ""}\n`
+
+      // Console logging
+      console.log(`[PromptInput Command] ${message}`, data || "")
+
+      // Attempt to write to a debug file (may not work in browser, but won't crash)
+      try {
+        const win = window as unknown as { __debugLogs?: string[] }
+        if (win.__debugLogs) {
+          win.__debugLogs.push(logEntry)
+        }
+      } catch {
+        // Ignore file logging errors
+      }
+    }
+
+    logToFile("COMMAND REGISTRATION START - prompt.enhance")
+
+    // Create a reactive memo for the command registration
+    const enhanceCommand = createMemo(() => {
+      try {
+        const currentPrompt = prompt.current()
+        const textParts = currentPrompt.filter((p) => p.type === "text")
+        const hasText = textParts.some((p) => p.content.trim().length > 0)
+        const isWorking = working()
+        const isEnhancing = store.enhancing
+        const isDisabled = !hasText || isEnhancing || isWorking
+
+        const currentText = textParts.map((p) => p.content).join("")
+
+        logToFile("Command callback executed", {
+          hasText,
+          hasTextLength: currentText.length,
+          isEnhancing,
+          isWorking,
+          isDisabled,
+          promptPartsCount: currentPrompt.length,
+        })
+
+        const cmd = {
+          id: "prompt.enhance",
+          title: "Enhance prompt",
+          category: "Prompt",
+          keybind: "mod+shift+e",
+          disabled: isDisabled,
+          onSelect: async (source?: "palette" | "keybind" | "slash") => {
+            logToFile("onSelect triggered", { source })
+
+            try {
+              const textToEnhance = prompt
+                .current()
+                .filter((p) => p.type === "text")
+                .map((p) => p.content)
+                .join("")
+
+              logToFile("Text to enhance", { length: textToEnhance.length })
+
+              if (!textToEnhance.trim()) {
+                logToFile("No text to enhance, aborting")
+                return
+              }
+
+              const currentModel = local.model.current()
+              if (!currentModel) {
+                logToFile("No model selected")
+                showToast({
+                  title: "Model required",
+                  description: "Select a model to enhance prompt",
+                })
+                return
+              }
+
+              logToFile("Starting enhancement", {
+                modelId: currentModel.id,
+                providerId: currentModel.provider.id,
+              })
+
+              setStore("enhancing", true)
+
+              try {
+                const enhanced = await enhancePrompt(
+                  textToEnhance,
+                  { modelID: currentModel.id, providerID: currentModel.provider.id },
+                  sdk.client,
+                )
+
+                logToFile("Enhancement completed", { resultLength: enhanced.length })
+
+                prompt.set([{ type: "text", content: enhanced, start: 0, end: enhanced.length }], enhanced.length)
+
+                requestAnimationFrame(() => {
+                  editorRef?.focus()
+                  setCursorPosition(editorRef, enhanced.length)
+                })
+              } catch (error) {
+                logToFile("Enhancement error", { error: String(error) })
+                showToast({
+                  title: "Enhance failed",
+                  description: error instanceof Error ? error.message : "Unknown error",
+                })
+              } finally {
+                setStore("enhancing", false)
+              }
+            } catch (selectError) {
+              logToFile("onSelect error", { error: String(selectError) })
+              throw selectError
+            }
+          },
+        }
+
+        logToFile("Command created", { id: cmd.id, disabled: cmd.disabled })
+        return [cmd]
+      } catch (callbackError) {
+        logToFile("Callback error", { error: String(callbackError) })
+        return []
+      }
+    })
+
+    // Register using the memo
+    command.register(() => enhanceCommand())
+
+    logToFile("COMMAND REGISTRATION COMPLETED - prompt.enhance")
+  } catch (registrationError) {
+    console.error("[PromptInput Command] CRITICAL ERROR during registration:", registrationError)
+
+    // STRATEGY 2: Fallback - register a simpler version without complex logic
+    try {
+      console.log("[PromptInput Command] Attempting fallback registration")
+      command.register(() => [
+        {
+          id: "prompt.enhance.fallback",
+          title: "Enhance prompt (fallback)",
+          category: "Prompt",
+          keybind: "mod+shift+e",
+          onSelect: () => {
+            console.log("[PromptInput Command] Fallback onSelect called")
+          },
+        },
+      ])
+    } catch (fallbackError) {
+      console.error("[PromptInput Command] Fallback registration also failed:", fallbackError)
+    }
+  }
+
   return (
     <div class="relative size-full _max-h-[320px] flex flex-col gap-3">
       <Show when={store.popover}>
@@ -1847,6 +2034,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           </div>
         </Show>
         <div class="relative max-h-[240px] overflow-y-auto" ref={(el) => (scrollRef = el)}>
+          <Show when={store.enhancing}>
+            <div class="absolute inset-0 flex items-center justify-center bg-surface-base/90 z-10">
+              <div class="flex items-center gap-2">
+                <Icon name="brain" class="animate-pulse text-icon-info-active" />
+                <span class="text-14-regular text-text-strong">Enhancing prompt...</span>
+              </div>
+            </div>
+          </Show>
           <div
             data-component="prompt-input"
             ref={(el) => {
@@ -1864,7 +2059,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     ? language.t("prompt.placeholder.summarizeComment")
                     : language.t("prompt.placeholder.normal", { example: language.t(EXAMPLES[store.placeholder]) })
             }
-            contenteditable="true"
+            contenteditable={!store.enhancing}
             onInput={handleInput}
             onPaste={handlePaste}
             onCompositionStart={() => setComposing(true)}
@@ -1876,6 +2071,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               "[&_[data-type=file]]:text-syntax-property": true,
               "[&_[data-type=agent]]:text-syntax-type": true,
               "font-mono!": store.mode === "shell",
+              "opacity-50": store.enhancing,
             }}
           />
           <Show when={!prompt.dirty()}>

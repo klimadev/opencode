@@ -8670,6 +8670,11 @@
             "default": "return",
             "type": "string"
           },
+          "input_enhance": {
+            "description": "Enhance current prompt",
+            "default": "none",
+            "type": "string"
+          },
           "input_newline": {
             "description": "Insert newline in input",
             "default": "shift+return,ctrl+return,alt+return,ctrl+j",
